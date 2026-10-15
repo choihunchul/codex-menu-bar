@@ -824,6 +824,11 @@ private final class UsageSummaryCardView: NSView {
     private let claudeMessageLabel = UsageSummaryCardView.makeLabel(font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
     private let claudeSpendLabel = UsageSummaryCardView.makeLabel(font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
     private let claudeRefreshButton = NSButton(title: "Refresh", target: nil, action: nil)
+    private let claudeTokensLabel = UsageSummaryCardView.makeLabel(font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor)
+    private let claudeGraphCaptionLabel = UsageSummaryCardView.makeLabel(font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
+    private let claudeGraphView = TokenUsageGraphView()
+    private let claudeTodayUsageView = UsageMetricBlockView()
+    private let claudeWeekUsageView = UsageMetricBlockView()
     private var claudeLimitViews: [LimitUsageBarView] = []
     var onClaudeRefresh: (() -> Void)?
 
@@ -920,6 +925,11 @@ private final class UsageSummaryCardView: NSView {
         [claudeTitleLabel, claudeUpdatedLabel, claudeMessageLabel, claudeSpendLabel, claudeRefreshButton].forEach {
             claudePanel.addSubview($0)
         }
+        [claudeTokensLabel, claudeGraphCaptionLabel, claudeGraphView, claudeTodayUsageView, claudeWeekUsageView].forEach {
+            claudePanel.addSubview($0)
+        }
+        claudeTokensLabel.toolTip = "Local Claude Code sessions on this Mac, across accounts. Includes input, output, cache creation, and cache reads."
+        claudeGraphCaptionLabel.toolTip = "Each bar covers ten minutes. This is local token usage, not account-wide quota consumption."
         claudePanel.isHidden = true
 
         addSubview(surfaceView)
@@ -1172,7 +1182,7 @@ private final class UsageSummaryCardView: NSView {
         onClaudeRefresh?()
     }
 
-    func updateClaude(_ state: ClaudeLimitState, isRefreshing: Bool = false) {
+    func updateClaude(_ state: ClaudeLimitState, tokenUsage: ClaudeTokenUsageSnapshot = .empty, isRefreshing: Bool = false) {
         claudeRefreshButton.isEnabled = !isRefreshing
         claudeRefreshButton.title = isRefreshing ? "Updating…" : "Refresh"
         claudeUpdatedLabel.stringValue = state.observedAt.map {
@@ -1181,6 +1191,20 @@ private final class UsageSummaryCardView: NSView {
         claudeMessageLabel.stringValue = isRefreshing && state.limits.isEmpty ? "Reading Claude usage…" : state.message
         claudeMessageLabel.toolTip = claudeMessageLabel.stringValue
         claudeSpendLabel.stringValue = state.extraUsageText ?? ""
+        let summary = tokenUsage.summary
+        let latest = summary.latestDelta.map { formatTokenCount($0) } ?? "-"
+        claudeTokensLabel.stringValue = tokenUsage.hasLogs ? "5h: \(formatTokenCount(summary.fiveHourTotal)) · Latest: \(latest)" : "Local tokens: unavailable"
+        claudeGraphCaptionLabel.stringValue = tokenUsage.hasLogs ? "Local tokens · 5-hour graph" : "No local Claude Code logs"
+        claudeGraphView.update(buckets: summary.buckets, windowEnd: summary.observedAt)
+        let reference = max(summary.todayTotal, summary.weekTotal, 1)
+        claudeTodayUsageView.update(title: "Today",
+            value: tokenUsage.hasLogs ? "\(formatTokenCount(summary.todayTotal)) tokens" : "-",
+            subtitle: "this Mac · calendar day",
+            fillRatio: Double(summary.todayTotal) / Double(reference), fillColor: .systemOrange)
+        claudeWeekUsageView.update(title: "This week",
+            value: tokenUsage.hasLogs ? "\(formatTokenCount(summary.weekTotal)) tokens" : "-",
+            subtitle: "this Mac · Mon–Sun",
+            fillRatio: Double(summary.weekTotal) / Double(reference), fillColor: .systemGreen)
         while claudeLimitViews.count < state.limits.count {
             let view = LimitUsageBarView()
             claudeLimitViews.append(view)
@@ -1203,7 +1227,7 @@ private final class UsageSummaryCardView: NSView {
     private func updateCardSize() {
         let height = max(296 + CGFloat(additionalLimitViews.count * 28),
                          agLimitViews.isEmpty ? 268 : 150 + CGFloat(agLimitViews.count * 44),
-                         (claudeMessageLabel.stringValue.isEmpty ? 140 : 176) + CGFloat(claudeLimitViews.count * 44))
+                         (claudeMessageLabel.stringValue.isEmpty ? 288 : 324) + CGFloat(claudeLimitViews.count * 44))
         if frame.height != height { setFrameSize(NSSize(width: frame.width, height: height)) }
     }
 
@@ -1378,6 +1402,15 @@ private final class UsageSummaryCardView: NSView {
             claudeMessageLabel.frame = NSRect(x: inset, y: top - 30, width: width, height: 30)
             top -= 36
         }
+        let leftWidth = min(300, max(250, width * 0.63))
+        let rightX = inset + leftWidth + 18
+        let rightWidth = width - leftWidth - 18
+        claudeTokensLabel.frame = NSRect(x: inset, y: top - 16, width: leftWidth, height: 16)
+        claudeGraphCaptionLabel.frame = NSRect(x: inset, y: top - 40, width: leftWidth, height: 14)
+        claudeGraphView.frame = NSRect(x: inset, y: top - 98, width: leftWidth, height: 46)
+        claudeTodayUsageView.frame = NSRect(x: rightX, y: top - 64, width: rightWidth, height: 64)
+        claudeWeekUsageView.frame = NSRect(x: rightX, y: top - 136, width: rightWidth, height: 64)
+        top -= 148
         for view in claudeLimitViews {
             view.frame = NSRect(x: inset, y: top - 36, width: width, height: 36)
             top -= 44
@@ -1960,6 +1993,10 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
     private lazy var cursorLimitReader = CursorLimitReader(cursorHome: cursorHome)
     private let antigravityLimitReader = AntigravityLimitReader()
     private let claudeLimitReader = ClaudeLimitReader()
+    private let claudeTokenUsageReader = ClaudeTokenUsageReader()
+    private var currentClaudeTokenUsage = ClaudeTokenUsageSnapshot.empty
+    private var lastClaudeTokenRefresh = Date.distantPast
+    private var isRefreshingClaudeTokens = false
     private var currentClaudeLimitState = ClaudeLimitState.empty
     private var lastClaudeLimitRefresh = Date.distantPast
     private var isRefreshingClaudeLimits = false
@@ -2071,6 +2108,7 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
         )
         usageSummaryView.onClaudeRefresh = { [weak self] in
             self?.refreshClaudeLimitStateIfNeeded(force: true, allowKeychainPrompt: true)
+            self?.refreshClaudeTokenUsageIfNeeded(force: true)
         }
         configureMenu()
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -2136,6 +2174,7 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
         antigravityLimitReader.setSuspended(true)
         cursorLimitReader.setSuspended(true)
         claudeLimitReader.setSuspended(true)
+        claudeTokenUsageReader.setSuspended(true)
         updateCheckTimer?.invalidate()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         releaseSingleInstanceLock()
@@ -2153,6 +2192,7 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
         antigravityLimitReader.setSuspended(true)
         cursorLimitReader.setSuspended(true)
         claudeLimitReader.setSuspended(true)
+        claudeTokenUsageReader.setSuspended(true)
     }
 
     @objc private func systemDidWake(_ notification: Notification) {
@@ -2160,9 +2200,11 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
         antigravityLimitReader.setSuspended(false)
         cursorLimitReader.setSuspended(false)
         claudeLimitReader.setSuspended(false)
+        claudeTokenUsageReader.setSuspended(false)
         lastAntigravityLimitRefresh = .distantPast
         lastCursorLimitRefresh = .distantPast
         lastClaudeLimitRefresh = .distantPast
+        lastClaudeTokenRefresh = .distantPast
         scheduleTimer()
         refresh()
         scheduleAnimationTimerIfNeeded()
@@ -2255,6 +2297,7 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
         refreshRuntimeSignalSnapshot()
         refreshCursorLimitStateIfNeeded()
         refreshClaudeLimitStateIfNeeded()
+        refreshClaudeTokenUsageIfNeeded()
         frameIndex = (frameIndex + 1) % frames.count
         updateMenuBarIcon()
         updateMenu()
@@ -2383,12 +2426,29 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func refreshClaudeTokenUsageIfNeeded(force: Bool = false) {
+        guard !isSystemSleeping, !isRefreshingClaudeTokens,
+              force || Date().timeIntervalSince(lastClaudeTokenRefresh) >= 20 else { return }
+        isRefreshingClaudeTokens = true
+        lastClaudeTokenRefresh = Date()
+        let reader = claudeTokenUsageReader
+        DispatchQueue.global(qos: .utility).async { [reader, weak self] in
+            let snapshot = reader.readLatest()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let snapshot { self.currentClaudeTokenUsage = snapshot }
+                self.isRefreshingClaudeTokens = false
+                self.updateMenu()
+            }
+        }
+    }
+
     private func refreshClaudeLimitStateIfNeeded(force: Bool = false, allowKeychainPrompt: Bool = false) {
         guard !isSystemSleeping, !isRefreshingClaudeLimits,
               force || Date().timeIntervalSince(lastClaudeLimitRefresh) >= 300 else { return }
         isRefreshingClaudeLimits = true
         lastClaudeLimitRefresh = Date()
-        usageSummaryView.updateClaude(currentClaudeLimitState, isRefreshing: true)
+        usageSummaryView.updateClaude(currentClaudeLimitState, tokenUsage: currentClaudeTokenUsage, isRefreshing: true)
         let reader = claudeLimitReader
         DispatchQueue.global(qos: .utility).async { [reader, weak self] in
             let result = reader.readLatest(allowKeychainPrompt: allowKeychainPrompt)
@@ -2927,7 +2987,7 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
             now: now
         )
 
-        usageSummaryView.updateClaude(currentClaudeLimitState, isRefreshing: isRefreshingClaudeLimits)
+        usageSummaryView.updateClaude(currentClaudeLimitState, tokenUsage: currentClaudeTokenUsage, isRefreshing: isRefreshingClaudeLimits)
 
         usageSummaryView.updateCursor(
             snapshot: currentCursorSnapshot,
