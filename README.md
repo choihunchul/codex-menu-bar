@@ -1,6 +1,6 @@
 # Codex Menu Bar
 
-Codex Menu Bar is a local Codex, Cursor, and Antigravity plugin plus a macOS menu bar companion app.
+Codex Menu Bar is a local Codex, Cursor, and Antigravity plugin plus a macOS menu bar companion app with Claude subscription quota monitoring.
 
 ![Codex Menu Bar Screenshot](assets/screenshot.png)
 
@@ -14,24 +14,27 @@ The plugin exposes an MCP status bridge. The companion app watches `~/.codex-men
 
 It also watches recent Codex local activity files under `~/.codex/`. If those files change in the last few seconds, the app automatically switches to the animated running state even when no MCP/CLI status update was sent.
 
-## Cursor & Antigravity Support
+## Cursor, Antigravity & Claude Support
 
 The macOS menu bar app supports multi-agent and multi-editor status monitoring with dedicated LED status dots and usage panels:
 
 * **Cursor Editor Support**:
   - **Activity Watcher**: Monitors user activity via `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb-wal` modifications, and checks background execution logs under `~/Library/Application Support/Cursor/logs/` for active Cursor Agent/Composer tasks.
   - **LED Indicator**: Displays a **Teal LED dot** next to the main status icon, representing active agent or composer execution.
-  - **Usage Panel**: Displays a dedicated **Cursor Tab** in the status detail view showing your current billing period spend, token usage, and fast/slow GPT usage statistics. It retrieves these by reading your session token securely from Cursor's local storage and querying Cursor's dashboard APIs.
+  - **Usage Panel**: Displays API and included usage percentages, included and bonus usage, on-demand spend, and the billing-cycle reset time in the **Cursor Tab**. It reads your session token from Cursor's local storage and queries Cursor's dashboard APIs.
 * **Antigravity (AGY) Support**:
   - **Activity Watcher**: Watches local activity files under `~/.gemini/antigravity/` to track agent operations.
   - **LED Indicator**: Displays a **Purple LED dot** showing current agent task status.
-  - **Usage Panel**: Displays active/total conversation counts and agent statistics in the **AGY Tab**.
+  - **Usage Panel**: Displays Gemini and Claude/GPT weekly and five-hour quotas with reset dates in the **AGY Tab**, using the signed-in Antigravity CLI. Activity information remains available when quotas cannot be read.
+* **Claude Subscription Support**:
+  - **Usage Panel**: Displays session, weekly, and available model-specific quota windows in a dedicated **Claude Tab**, with reset times, days remaining, and optional extra usage.
+  - **Authentication**: Uses an existing Claude Code subscription login from its credentials file or macOS Keychain, with fallback to a single managed Orca Claude account when the default login is missing or expired. The source is displayed beside the update time. The **Refresh** button can request Keychain access; automatic polling does not display credential prompts.
 * **Status Dot Indicators**:
   - **Running/Thinking**: Solid Purple (AGY) / Teal (Cursor) dot.
   - **Awaiting Approval**: Orange blinking dot.
   - **Completed/Done**: Solid Green dot.
   - **Error/Failed**: Solid Red dot.
-* **Dynamic UI Adaptability**: If Cursor or Antigravity monitoring is disabled in settings, their respective tabs and menu items (status lines and separators) are automatically hidden. If only one tab is active (e.g. only Codex), the tab selector bar is hidden entirely to maximize space and provide a cleaner interface.
+* **Dynamic UI Adaptability**: If Cursor or Antigravity monitoring is disabled in settings, their respective tabs and menu items (status lines and separators) are automatically hidden. Codex and Claude usage tabs remain available.
 
 
 ## Privacy & Local-First Philosophy
@@ -40,7 +43,7 @@ This project is built with a strict **local-first and privacy-centric** design:
 
 * **Zero Data Collection**: We do not collect, store, or transmit any of your personal data, code, activity logs, or configurations to any telemetry or third-party analytics services.
 * **Completely Local Operation**: Status monitoring, activity log analysis, and state updates run entirely on your local machine.
-* **Direct LLM Communication Only**: Any API requests made by the app (e.g., retrieving live GPT usage limits or token statistics) are sent **directly** from your local machine to the official model provider endpoints (ChatGPT/Cursor dashboard APIs). There are no intermediary proxy servers, and your credentials or session tokens never leave your computer.
+* **Direct Provider APIs**: Usage requests go directly to the official ChatGPT, Cursor, or Anthropic endpoints. Antigravity quota requests use its local CLI. Credentials are sent only to the provider they authenticate with; no intermediary proxy or telemetry service receives them.
 
 ## Installation via Homebrew
 
@@ -109,7 +112,8 @@ The weekly and 5-hour limit fields are shown below the status separator in the m
 When live usage reports available reset credits, the menu also shows `Reset credits: N`. The row is hidden when the count is zero or unavailable.
 The AGY tab reads Gemini and Claude/GPT weekly and five-hour quotas, including reset times, using the signed-in `agy` CLI's `/usage` command. Install Antigravity CLI and sign in once to enable these readings.
 The Cursor tab separates included usage, bonus usage, and on-demand spend, and shows the billing cycle reset time. It can read usage even when the editor is closed.
-Cursor and Antigravity quotas refresh every five minutes while the Mac is awake. On system sleep, their running requests are cancelled and polling pauses; it resumes after wake. The app does not request a sleep-prevention assertion or schedule a system wake. Failed refreshes retain the last reading with a `cached` label.
+The Claude tab reads subscription usage (five-hour, weekly, and available model-specific windows), with reset times and days remaining. It reads `~/.claude/.credentials.json` or the `Claude Code-credentials` Keychain item; `CLAUDE_CONFIG_DIR` selects a credentials-file profile. If the default credentials are empty or expired, it can use the sole registered Orca Claude account via the account-specific `Orca Claude Code Managed Credentials` Keychain item. With multiple Orca accounts, `CODEX_MENU_BAR_CLAUDE_ACCOUNT_ID` explicitly selects an account; the app never guesses between them. An explicit `CLAUDE_CONFIG_DIR` does not fall back to Orca. If Keychain access is needed, click **Refresh** in the Claude tab to allow it. Background refreshes never display credential prompts. Expired or rejected logins require signing in again in the source application. Extra usage, when enabled, is shown separately.
+Cursor, Antigravity, and Claude quotas refresh every five minutes while the Mac is awake. On system sleep, their running requests are cancelled and polling pauses; it resumes after wake. The app does not request a sleep-prevention assertion or schedule a system wake. Temporary failures retain the last reading with a `cached` label. Claude authentication failures clear the prior reading.
 When available, the app automatically reads live Codex usage and colors the menu bar title: `C` reflects the 5-hour limit and `X` reflects the weekly limit.
 Green means plenty remains, orange means getting low, and red means close to exhausted.
 If live usage is unavailable, it falls back to the newest local `codex.rate_limits` event in `~/.codex/logs_2.sqlite`.

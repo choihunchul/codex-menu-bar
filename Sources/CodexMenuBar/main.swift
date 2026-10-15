@@ -784,9 +784,10 @@ private final class UsageSummaryCardView: NSView {
         case codex = 0
         case cursor = 1
         case antigravity = 2
+        case claude = 3
     }
     private var selectedTab: Tab = .codex
-    private var activeTabs: [Tab] = [.codex, .cursor, .antigravity]
+    private var activeTabs: [Tab] = [.codex, .cursor, .antigravity, .claude]
 
     // MARK: - Container
     private let surfaceView = NSView(frame: .zero)
@@ -816,6 +817,16 @@ private final class UsageSummaryCardView: NSView {
     private let cursorSpendLabel = UsageSummaryCardView.makeLabel(font: .systemFont(ofSize: 13, weight: .regular), color: .labelColor)
     private let cursorTokensLabel = UsageSummaryCardView.makeLabel(font: .systemFont(ofSize: 13, weight: .regular), color: .labelColor)
 
+    // MARK: - Claude panel
+    private let claudePanel = NSView(frame: .zero)
+    private let claudeTitleLabel = UsageSummaryCardView.makeLabel(font: .systemFont(ofSize: 15, weight: .semibold), color: .labelColor)
+    private let claudeUpdatedLabel = UsageSummaryCardView.makeLabel(font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
+    private let claudeMessageLabel = UsageSummaryCardView.makeLabel(font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
+    private let claudeSpendLabel = UsageSummaryCardView.makeLabel(font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
+    private let claudeRefreshButton = NSButton(title: "Refresh", target: nil, action: nil)
+    private var claudeLimitViews: [LimitUsageBarView] = []
+    var onClaudeRefresh: (() -> Void)?
+
     // MARK: - Antigravity panel
     private let agPanel = NSView(frame: .zero)
     private let agTitleLabel = UsageSummaryCardView.makeLabel(font: .systemFont(ofSize: 15, weight: .semibold), color: .labelColor)
@@ -839,10 +850,11 @@ private final class UsageSummaryCardView: NSView {
         surfaceView.layer?.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(0.96).cgColor
 
         // Tab control
-        tabControl.segmentCount = 3
+        tabControl.segmentCount = 4
         tabControl.setLabel("Codex", forSegment: 0)
         tabControl.setLabel("Cursor", forSegment: 1)
         tabControl.setLabel("AGY", forSegment: 2)
+        tabControl.setLabel("Claude", forSegment: 3)
         tabControl.selectedSegment = 0
         tabControl.segmentStyle = .rounded
         tabControl.controlSize = .small
@@ -898,11 +910,24 @@ private final class UsageSummaryCardView: NSView {
         agPanel.addSubview(agActivityBar)
         agPanel.isHidden = true
 
+        claudeTitleLabel.stringValue = "Claude Usage"
+        claudeMessageLabel.maximumNumberOfLines = 2
+        claudeMessageLabel.lineBreakMode = .byWordWrapping
+        claudeRefreshButton.controlSize = .small
+        claudeRefreshButton.bezelStyle = .rounded
+        claudeRefreshButton.target = self
+        claudeRefreshButton.action = #selector(refreshClaudeClicked(_:))
+        [claudeTitleLabel, claudeUpdatedLabel, claudeMessageLabel, claudeSpendLabel, claudeRefreshButton].forEach {
+            claudePanel.addSubview($0)
+        }
+        claudePanel.isHidden = true
+
         addSubview(surfaceView)
         surfaceView.addSubview(tabControl)
         surfaceView.addSubview(codexPanel)
         surfaceView.addSubview(cursorPanel)
         surfaceView.addSubview(agPanel)
+        surfaceView.addSubview(claudePanel)
     }
 
     required init?(coder: NSCoder) {
@@ -923,6 +948,7 @@ private final class UsageSummaryCardView: NSView {
         codexPanel.isHidden = selectedTab != .codex
         cursorPanel.isHidden = selectedTab != .cursor || !cursorEnabled
         agPanel.isHidden = selectedTab != .antigravity || !antigravityEnabled
+        claudePanel.isHidden = selectedTab != .claude
         needsLayout = true
     }
 
@@ -935,6 +961,7 @@ private final class UsageSummaryCardView: NSView {
             segments.append(("AGY", .antigravity))
         }
         
+        segments.append(("Claude", .claude))
         self.activeTabs = segments.map { $0.1 }
         
         tabControl.segmentCount = segments.count
@@ -956,6 +983,7 @@ private final class UsageSummaryCardView: NSView {
         codexPanel.isHidden = selectedTab != .codex
         cursorPanel.isHidden = selectedTab != .cursor || !cursorEnabled
         agPanel.isHidden = selectedTab != .antigravity || !antigravityEnabled
+        claudePanel.isHidden = selectedTab != .claude
         
         tabControl.isHidden = (segments.count <= 1)
         
@@ -1058,10 +1086,7 @@ private final class UsageSummaryCardView: NSView {
             view.update(title: limit.name, bucket: limit.bucket, tokenText: nil)
         }
 
-        let targetHeight = max(296 + CGFloat(limits.count * 28), agLimitViews.isEmpty ? 296 : 150 + CGFloat(agLimitViews.count * 44))
-        if frame.height != targetHeight {
-            setFrameSize(NSSize(width: frame.width, height: targetHeight))
-        }
+        updateCardSize()
     }
 
     // MARK: - Antigravity update
@@ -1115,7 +1140,7 @@ private final class UsageSummaryCardView: NSView {
                 .replacingOccurrences(of: "Claude and GPT models", with: "Claude / GPT")
             agLimitViews[index].update(title: title, bucket: limit.bucket, tokenText: nil)
             agResetLabels[index].stringValue = limit.bucket.resetAt.map {
-                "Resets \(quotaResetText(Date(timeIntervalSince1970: $0)))"
+                "Resets \(quotaResetText(Date(timeIntervalSince1970: $0), windowMinutes: limit.bucket.windowMinutes))"
             } ?? "Reset time unavailable"
         }
         let hasLimits = !limits.isEmpty
@@ -1127,10 +1152,7 @@ private final class UsageSummaryCardView: NSView {
         } else {
             agTotalConvLabel.stringValue = "Limits unavailable (requires signed-in agy CLI)"
         }
-        let targetHeight = max(268 + CGFloat(additionalLimitViews.count * 28), hasLimits ? 150 + CGFloat(limits.count * 44) : 268)
-        if frame.height != targetHeight {
-            setFrameSize(NSSize(width: frame.width, height: targetHeight))
-        }
+        updateCardSize()
 
         // Activity bar: ratio of active to total, capped at 1
         let ratio = snapshot.totalConversationCount > 0
@@ -1144,6 +1166,45 @@ private final class UsageSummaryCardView: NSView {
 
         needsLayout = true
         needsDisplay = true
+    }
+
+    @objc private func refreshClaudeClicked(_ sender: NSButton) {
+        onClaudeRefresh?()
+    }
+
+    func updateClaude(_ state: ClaudeLimitState, isRefreshing: Bool = false) {
+        claudeRefreshButton.isEnabled = !isRefreshing
+        claudeRefreshButton.title = isRefreshing ? "Updating…" : "Refresh"
+        claudeUpdatedLabel.stringValue = state.observedAt.map {
+            "\(state.sourceName) · Updated: \(quotaDateText($0))" + (state.isStale ? " (cached)" : "")
+        } ?? "Claude subscription usage"
+        claudeMessageLabel.stringValue = isRefreshing && state.limits.isEmpty ? "Reading Claude usage…" : state.message
+        claudeMessageLabel.toolTip = claudeMessageLabel.stringValue
+        claudeSpendLabel.stringValue = state.extraUsageText ?? ""
+        while claudeLimitViews.count < state.limits.count {
+            let view = LimitUsageBarView()
+            claudeLimitViews.append(view)
+            claudePanel.addSubview(view)
+        }
+        while claudeLimitViews.count > state.limits.count {
+            claudeLimitViews.removeLast().removeFromSuperview()
+        }
+        for (view, limit) in zip(claudeLimitViews, state.limits) {
+            view.update(title: limit.name, bucket: limit.bucket, tokenText: nil,
+                        resetText: limit.bucket.resetAt.map {
+                            quotaResetText(Date(timeIntervalSince1970: $0), windowMinutes: limit.bucket.windowMinutes)
+                        })
+        }
+        updateCardSize()
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    private func updateCardSize() {
+        let height = max(296 + CGFloat(additionalLimitViews.count * 28),
+                         agLimitViews.isEmpty ? 268 : 150 + CGFloat(agLimitViews.count * 44),
+                         (claudeMessageLabel.stringValue.isEmpty ? 140 : 176) + CGFloat(claudeLimitViews.count * 44))
+        if frame.height != height { setFrameSize(NSSize(width: frame.width, height: height)) }
     }
 
     // MARK: - Cursor update
@@ -1240,10 +1301,12 @@ private final class UsageSummaryCardView: NSView {
         codexPanel.frame = panelFrame
         cursorPanel.frame = panelFrame
         agPanel.frame = panelFrame
+        claudePanel.frame = panelFrame
 
         layoutCodexPanel(inset: inset, panelHeight: panelHeight)
         layoutCursorPanel(inset: inset, panelHeight: panelHeight)
         layoutAGPanel(inset: inset, panelHeight: panelHeight)
+        layoutClaudePanel(inset: inset, panelHeight: panelHeight)
     }
 
     private func layoutCodexPanel(inset: CGFloat, panelHeight: CGFloat) {
@@ -1300,6 +1363,26 @@ private final class UsageSummaryCardView: NSView {
         cursorAPILimitView.frame = NSRect(x: inset, y: top - 22, width: contentWidth, height: 22)
         top -= 28
         cursorTotalLimitView.frame = NSRect(x: inset, y: top - 22, width: contentWidth, height: 22)
+    }
+
+    private func layoutClaudePanel(inset: CGFloat, panelHeight: CGFloat) {
+        let width = claudePanel.bounds.width - inset * 2
+        var top = panelHeight - 4
+        claudeTitleLabel.frame = NSRect(x: inset, y: top - 20, width: width - 90, height: 20)
+        claudeRefreshButton.frame = NSRect(x: inset + width - 80, y: top - 22, width: 80, height: 24)
+        top -= 28
+        claudeUpdatedLabel.frame = NSRect(x: inset, y: top - 16, width: width, height: 16)
+        top -= 22
+        claudeMessageLabel.isHidden = claudeMessageLabel.stringValue.isEmpty
+        if !claudeMessageLabel.isHidden {
+            claudeMessageLabel.frame = NSRect(x: inset, y: top - 30, width: width, height: 30)
+            top -= 36
+        }
+        for view in claudeLimitViews {
+            view.frame = NSRect(x: inset, y: top - 36, width: width, height: 36)
+            top -= 44
+        }
+        claudeSpendLabel.frame = NSRect(x: inset, y: top - 16, width: width, height: 16)
     }
 
     private func layoutAGPanel(inset: CGFloat, panelHeight: CGFloat) {
@@ -1876,6 +1959,10 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
     private lazy var cursorActivityReader = CursorActivityReader(cursorHome: cursorHome)
     private lazy var cursorLimitReader = CursorLimitReader(cursorHome: cursorHome)
     private let antigravityLimitReader = AntigravityLimitReader()
+    private let claudeLimitReader = ClaudeLimitReader()
+    private var currentClaudeLimitState = ClaudeLimitState.empty
+    private var lastClaudeLimitRefresh = Date.distantPast
+    private var isRefreshingClaudeLimits = false
     private lazy var antigravityActivityReader = AntigravityActivityReader(antigravityHome: antigravityHome)
 
     // Throttling tracking
@@ -1982,6 +2069,9 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
             name: NSWorkspace.didActivateApplicationNotification,
             object: nil
         )
+        usageSummaryView.onClaudeRefresh = { [weak self] in
+            self?.refreshClaudeLimitStateIfNeeded(force: true, allowKeychainPrompt: true)
+        }
         configureMenu()
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(systemWillSleep(_:)), name: NSWorkspace.willSleepNotification, object: nil
@@ -2045,6 +2135,7 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         antigravityLimitReader.setSuspended(true)
         cursorLimitReader.setSuspended(true)
+        claudeLimitReader.setSuspended(true)
         updateCheckTimer?.invalidate()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         releaseSingleInstanceLock()
@@ -2061,14 +2152,17 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
         animationTimer = nil
         antigravityLimitReader.setSuspended(true)
         cursorLimitReader.setSuspended(true)
+        claudeLimitReader.setSuspended(true)
     }
 
     @objc private func systemDidWake(_ notification: Notification) {
         isSystemSleeping = false
         antigravityLimitReader.setSuspended(false)
         cursorLimitReader.setSuspended(false)
+        claudeLimitReader.setSuspended(false)
         lastAntigravityLimitRefresh = .distantPast
         lastCursorLimitRefresh = .distantPast
+        lastClaudeLimitRefresh = .distantPast
         scheduleTimer()
         refresh()
         scheduleAnimationTimerIfNeeded()
@@ -2160,6 +2254,7 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
         refreshCursorSnapshot()
         refreshRuntimeSignalSnapshot()
         refreshCursorLimitStateIfNeeded()
+        refreshClaudeLimitStateIfNeeded()
         frameIndex = (frameIndex + 1) % frames.count
         updateMenuBarIcon()
         updateMenu()
@@ -2283,6 +2378,34 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
                     self.currentAntigravityLimitState.isStale = true
                 }
                 self.isRefreshingAntigravityLimits = false
+                self.updateMenu()
+            }
+        }
+    }
+
+    private func refreshClaudeLimitStateIfNeeded(force: Bool = false, allowKeychainPrompt: Bool = false) {
+        guard !isSystemSleeping, !isRefreshingClaudeLimits,
+              force || Date().timeIntervalSince(lastClaudeLimitRefresh) >= 300 else { return }
+        isRefreshingClaudeLimits = true
+        lastClaudeLimitRefresh = Date()
+        usageSummaryView.updateClaude(currentClaudeLimitState, isRefreshing: true)
+        let reader = claudeLimitReader
+        DispatchQueue.global(qos: .utility).async { [reader, weak self] in
+            let result = reader.readLatest(allowKeychainPrompt: allowKeychainPrompt)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                switch result {
+                case .success(let state): self.currentClaudeLimitState = state
+                case .failure(let message, let identity):
+                    if let identity, identity == self.currentClaudeLimitState.credentialID,
+                       !self.currentClaudeLimitState.limits.isEmpty {
+                        self.currentClaudeLimitState.isStale = true
+                        self.currentClaudeLimitState.message = message
+                    } else {
+                        self.currentClaudeLimitState = ClaudeLimitState(message: message)
+                    }
+                }
+                self.isRefreshingClaudeLimits = false
                 self.updateMenu()
             }
         }
@@ -2803,6 +2926,8 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
             activeWindowSeconds: settings.activeWindowSeconds,
             now: now
         )
+
+        usageSummaryView.updateClaude(currentClaudeLimitState, isRefreshing: isRefreshingClaudeLimits)
 
         usageSummaryView.updateCursor(
             snapshot: currentCursorSnapshot,
