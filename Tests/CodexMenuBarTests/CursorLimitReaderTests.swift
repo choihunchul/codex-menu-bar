@@ -46,4 +46,13 @@ struct CursorLimitReaderTests {
         let userId = reader.parseUserId(from: token)
         #expect(userId == "google-oauth2|user_123")
     }
+
+    @Test("Decrypts Electron safeStorage token values")
+    func decryptSafeStorage() throws {
+        let key = try #require(CursorLimitReader.deriveSafeStorageKey(password: Data("test-password".utf8)))
+        #expect(CursorLimitReader.decryptSafeStorage("djEwaTKn8QSpJ4aIH7pIsFHxMWdeVpGH4Q7X7hMfDsr+cpE=", key: key) == "header.payload.signature")
+        #expect(CursorLimitReader.decryptSafeStorage("bm90LXYxMA==", key: key) == nil)
+        let reader = CursorLimitReader(cursorHome: URL(fileURLWithPath: "/tmp"))
+        #expect(reader.decodeStoredToken("plain.jwt.token") == "plain.jwt.token")
+    }
 }

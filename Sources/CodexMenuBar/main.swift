@@ -2273,7 +2273,7 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
         
         menu.addItem(NSMenuItem(title: "Cursor: -", action: nil, keyEquivalent: ""))               // 20
         menu.addItem(NSMenuItem(title: "Cursor Activity: -", action: nil, keyEquivalent: ""))      // 21
-        menu.addItem(NSMenuItem(title: "Cursor Quota: -", action: nil, keyEquivalent: ""))         // 22
+        menu.addItem(NSMenuItem(title: "Cursor Quota: -", action: #selector(refreshCursorQuotaClicked), keyEquivalent: ""))         // 22
         menu.addItem(NSMenuItem.separator())                                                         // 23
         
         menu.addItem(NSMenuItem(title: "GitHub Repository...", action: #selector(openGitHub), keyEquivalent: "")) // 24
@@ -2466,12 +2466,17 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
                     }
                 }
                 self.isRefreshingClaudeLimits = false
+                self.updateMenuBarIcon()
                 self.updateMenu()
             }
         }
     }
 
-    private func refreshCursorLimitStateIfNeeded(force: Bool = false) {
+    @objc private func refreshCursorQuotaClicked() {
+        refreshCursorLimitStateIfNeeded(force: true, allowKeychainPrompt: true)
+    }
+
+    private func refreshCursorLimitStateIfNeeded(force: Bool = false, allowKeychainPrompt: Bool = false) {
         let now = Date()
         guard !isSystemSleeping, settings.cursorWatchEnabled else { return }
 
@@ -2487,7 +2492,7 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
         let reader = cursorLimitReader
 
         DispatchQueue.global(qos: .utility).async { [reader] in
-            let state = reader.readLiveUsage()
+            let state = reader.readLiveUsage(allowKeychainPrompt: allowKeychainPrompt)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if let state {
@@ -2848,8 +2853,13 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
         let cursorActive = settings.cursorWatchEnabled
             && currentCursorSnapshot.isActive(activeWindowSeconds: settings.activeWindowSeconds, now: now)
         let isCompleted = isRecentlyCompleted()
-        let fiveHourPercent = currentLimitState.primary?.usedPercent
-        let weeklyPercent = currentLimitState.secondary?.usedPercent
+        // Menu bar bars follow Claude quotas; fall back to Codex when Claude data is unavailable.
+        let claudeLimits = currentClaudeLimitState.limits
+        let claudeFiveHour = claudeLimits.first { $0.name == "5h limit" }?.bucket.usedPercent
+        let claudeWeekly = claudeLimits.first { $0.name == "Weekly limit" }?.bucket.usedPercent
+        let useClaude = claudeFiveHour != nil || claudeWeekly != nil
+        let fiveHourPercent = useClaude ? claudeFiveHour : currentLimitState.primary?.usedPercent
+        let weeklyPercent = useClaude ? claudeWeekly : currentLimitState.secondary?.usedPercent
         let cursorStatus = cursorActive ? "running" : nil
         let hasUpdate = availableUpdateVersion != nil
         let detail = currentPayload?.detail ?? ""
@@ -3085,7 +3095,7 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
                 let reset = currentCursorLimitState.billingCycleEnd.map { " | resets \(quotaResetText($0))" } ?? ""
                 quotaText = "\(totalUsed) | \(cursorIncludedUsageText(currentCursorLimitState))\(reset)" + (currentCursorLimitState.isStale ? " (cached)" : "")
             } else {
-                quotaText = "No quota data"
+                quotaText = "No data (click to allow Keychain)"
             }
             menu.item(at: 22)?.title = "Cursor Quota: \(quotaText)"
         }

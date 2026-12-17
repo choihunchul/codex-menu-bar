@@ -4,6 +4,23 @@ import Testing
 
 @Suite("Claude subscription quotas")
 struct ClaudeLimitReaderTests {
+    @Test("An expired legacy file does not hide a fresh Keychain login")
+    func staleFileFallsBackToKeychain() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let config = home.appendingPathComponent(".claude")
+        try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
+        try Data(#"{"claudeAiOauth":{"accessToken":"old-file","expiresAt":1}}"#.utf8)
+            .write(to: config.appendingPathComponent(".credentials.json"))
+        let fresh = Data(#"{"claudeAiOauth":{"accessToken":"fresh-keychain","expiresAt":9999999999999}}"#.utf8)
+        let reader = ClaudeLimitReader(home: home, keychainRead: { service, _, _ in
+            service == "Claude Code-credentials" ? (fresh, 0) : (nil, -25300)
+        })
+        let selection = try reader.readCredentialSelection().get()
+        #expect(selection.sourceName == "Claude Code")
+        #expect(selection.credentials.accessToken == "fresh-keychain")
+    }
+
     @Test("Uses the sole managed Orca account when default credentials are empty or expired")
     func managedOrcaCredentials() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

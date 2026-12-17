@@ -1,3 +1,4 @@
+import CommonCrypto
 import Foundation
 import SQLite3
 
@@ -37,6 +38,7 @@ final class CursorLimitReader: @unchecked Sendable {
     private let lock = NSLock()
     private var suspended = false
     private var activeTasks: [URLSessionDataTask] = []
+    private var safeStorageKey: Data?
 
     func setSuspended(_ value: Bool) {
         lock.lock()
@@ -64,7 +66,7 @@ final class CursorLimitReader: @unchecked Sendable {
         globalStoragePath = cursorHome.appendingPathComponent("User/globalStorage/state.vscdb")
     }
     
-    func readAccessToken() -> String? {
+    func readAccessToken(allowKeychainPrompt: Bool = false) -> String? {
         guard FileManager.default.fileExists(atPath: globalStoragePath.path) else {
             return nil
         }
@@ -85,7 +87,59 @@ final class CursorLimitReader: @unchecked Sendable {
               let cText = sqlite3_column_text(statement, 0) else {
             return nil
         }
-        return String(cString: cText)
+        return decodeStoredToken(String(cString: cText), allowKeychainPrompt: allowKeychainPrompt)
+    }
+
+    /// Cursor now wraps auth values with Electron safeStorage:
+    /// `cursor-safe-storage:v1:` + base64(`v10` + AES-128-CBC ciphertext).
+    func decodeStoredToken(_ raw: String, allowKeychainPrompt: Bool = false) -> String? {
+        let prefix = "cursor-safe-storage:v1:"
+        guard raw.hasPrefix(prefix) else { return raw }
+        guard let key = readSafeStorageKey(allowPrompt: allowKeychainPrompt) else { return nil }
+        return Self.decryptSafeStorage(String(raw.dropFirst(prefix.count)), key: key)
+    }
+
+    private func readSafeStorageKey(allowPrompt: Bool) -> Data? {
+        lock.lock()
+        if let safeStorageKey { lock.unlock(); return safeStorageKey }
+        lock.unlock()
+        guard let password = ClaudeKeychainReader.read(allowPrompt: allowPrompt, service: "Cursor Safe Storage").0,
+              let key = Self.deriveSafeStorageKey(password: password) else { return nil }
+        lock.lock()
+        safeStorageKey = key
+        lock.unlock()
+        return key
+    }
+
+    static func deriveSafeStorageKey(password: Data) -> Data? {
+        let salt = Array("saltysalt".utf8)
+        var key = [UInt8](repeating: 0, count: kCCKeySizeAES128)
+        let status = password.withUnsafeBytes { pw in
+            CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2),
+                                 pw.baseAddress?.assumingMemoryBound(to: CChar.self), password.count,
+                                 salt, salt.count,
+                                 CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA1), 1003,
+                                 &key, key.count)
+        }
+        return status == kCCSuccess ? Data(key) : nil
+    }
+
+    static func decryptSafeStorage(_ base64: String, key: Data) -> String? {
+        guard let blob = Data(base64Encoded: base64), blob.starts(with: Array("v10".utf8)) else { return nil }
+        let ciphertext = blob.dropFirst(3)
+        let iv = [UInt8](repeating: 0x20, count: kCCBlockSizeAES128)
+        var output = [UInt8](repeating: 0, count: ciphertext.count + kCCBlockSizeAES128)
+        var written = 0
+        let status = key.withUnsafeBytes { k in
+            ciphertext.withUnsafeBytes { c in
+                CCCrypt(CCOperation(kCCDecrypt), CCAlgorithm(kCCAlgorithmAES), CCOptions(kCCOptionPKCS7Padding),
+                        k.baseAddress, key.count, iv,
+                        c.baseAddress, ciphertext.count,
+                        &output, output.count, &written)
+            }
+        }
+        guard status == kCCSuccess else { return nil }
+        return String(bytes: output.prefix(written), encoding: .utf8)
     }
     
     func parseUserId(from token: String) -> String? {
@@ -109,13 +163,13 @@ final class CursorLimitReader: @unchecked Sendable {
         return sub
     }
     
-    func readLiveUsage() -> CursorLimitState? {
+    func readLiveUsage(allowKeychainPrompt: Bool = false) -> CursorLimitState? {
         defer {
             lock.lock()
             activeTasks.removeAll()
             lock.unlock()
         }
-        guard let token = readAccessToken(), let userId = parseUserId(from: token) else {
+        guard let token = readAccessToken(allowKeychainPrompt: allowKeychainPrompt), let userId = parseUserId(from: token) else {
             return nil
         }
         
