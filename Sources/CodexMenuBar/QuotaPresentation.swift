@@ -41,3 +41,12 @@ func codexLimitResetText(_ bucket: LimitBucket?, now: Date = Date()) -> String? 
     guard let timestamp = bucket?.resetAt else { return nil }
     return quotaResetText(Date(timeIntervalSince1970: timestamp), windowMinutes: bucket?.windowMinutes, now: now)
 }
+
+func claudeAPICostText(_ state: ClaudeAPICostState) -> String {
+    guard let month = state.monthUSD else { return state.message ?? "" }
+    var text = "API spend: \(quotaMoneyText(month)) this month · Today: \(quotaMoneyText(state.todayUSD))"
+    if let top = state.topModels.first, top.usd > 0 {
+        text += " · \(top.model.replacingOccurrences(of: "claude-", with: "")) \(quotaMoneyText(top.usd))"
+    }
+    return text + (state.isStale ? " (cached)" : "")
+}

@@ -823,6 +823,7 @@ private final class UsageSummaryCardView: NSView {
     private let claudeUpdatedLabel = UsageSummaryCardView.makeLabel(font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
     private let claudeMessageLabel = UsageSummaryCardView.makeLabel(font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
     private let claudeSpendLabel = UsageSummaryCardView.makeLabel(font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
+    private let claudeAPICostLabel = UsageSummaryCardView.makeLabel(font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
     private let claudeRefreshButton = NSButton(title: "Refresh", target: nil, action: nil)
     private let claudeTokensLabel = UsageSummaryCardView.makeLabel(font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor)
     private let claudeGraphCaptionLabel = UsageSummaryCardView.makeLabel(font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
@@ -922,7 +923,7 @@ private final class UsageSummaryCardView: NSView {
         claudeRefreshButton.bezelStyle = .rounded
         claudeRefreshButton.target = self
         claudeRefreshButton.action = #selector(refreshClaudeClicked(_:))
-        [claudeTitleLabel, claudeUpdatedLabel, claudeMessageLabel, claudeSpendLabel, claudeRefreshButton].forEach {
+        [claudeTitleLabel, claudeUpdatedLabel, claudeMessageLabel, claudeSpendLabel, claudeAPICostLabel, claudeRefreshButton].forEach {
             claudePanel.addSubview($0)
         }
         [claudeTokensLabel, claudeGraphCaptionLabel, claudeGraphView, claudeTodayUsageView, claudeWeekUsageView].forEach {
@@ -1182,6 +1183,13 @@ private final class UsageSummaryCardView: NSView {
         onClaudeRefresh?()
     }
 
+    func updateClaudeAPICost(_ state: ClaudeAPICostState) {
+        claudeAPICostLabel.stringValue = claudeAPICostText(state)
+        claudeAPICostLabel.toolTip = state.dataRefreshedAt.map { "Data complete through \(quotaDateText($0)) (lags up to 24h)" }
+        updateCardSize()
+        needsLayout = true
+    }
+
     func updateClaude(_ state: ClaudeLimitState, tokenUsage: ClaudeTokenUsageSnapshot = .empty, isRefreshing: Bool = false) {
         claudeRefreshButton.isEnabled = !isRefreshing
         claudeRefreshButton.title = isRefreshing ? "Updating…" : "Refresh"
@@ -1227,7 +1235,8 @@ private final class UsageSummaryCardView: NSView {
     private func updateCardSize() {
         let height = max(296 + CGFloat(additionalLimitViews.count * 28),
                          agLimitViews.isEmpty ? 268 : 150 + CGFloat(agLimitViews.count * 44),
-                         (claudeMessageLabel.stringValue.isEmpty ? 288 : 324) + CGFloat(claudeLimitViews.count * 44))
+                         (claudeMessageLabel.stringValue.isEmpty ? 288 : 324) + CGFloat(claudeLimitViews.count * 44)
+                            + (claudeAPICostLabel.stringValue.isEmpty ? 0 : 20))
         if frame.height != height { setFrameSize(NSSize(width: frame.width, height: height)) }
     }
 
@@ -1416,6 +1425,8 @@ private final class UsageSummaryCardView: NSView {
             top -= 44
         }
         claudeSpendLabel.frame = NSRect(x: inset, y: top - 16, width: width, height: 16)
+        if !claudeSpendLabel.stringValue.isEmpty { top -= 20 }
+        claudeAPICostLabel.frame = NSRect(x: inset, y: top - 16, width: width, height: 16)
     }
 
     private func layoutAGPanel(inset: CGFloat, panelHeight: CGFloat) {
@@ -1958,6 +1969,7 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
     private var pollIntervalField: NSTextField?
     private var weeklyLimitField: NSTextField?
     private var fiveHourLimitField: NSTextField?
+    private var anthropicAdminKeyField: NSSecureTextField?
     private let usageSummaryView = UsageSummaryCardView()
     private let resetCreditsMenuItem = NSMenuItem(title: "Reset credits: -", action: nil, keyEquivalent: "")
     private let statusPopover = NSPopover()
@@ -1999,6 +2011,10 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
     private var isRefreshingClaudeTokens = false
     private var currentClaudeLimitState = ClaudeLimitState.empty
     private var lastClaudeLimitRefresh = Date.distantPast
+    private let claudeAPICostReader = ClaudeAPICostReader()
+    private var currentClaudeAPICostState = ClaudeAPICostState.empty
+    private var lastClaudeAPICostRefresh = Date.distantPast
+    private var isRefreshingClaudeAPICost = false
     private var isRefreshingClaudeLimits = false
     private lazy var antigravityActivityReader = AntigravityActivityReader(antigravityHome: antigravityHome)
 
@@ -2109,6 +2125,7 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
         usageSummaryView.onClaudeRefresh = { [weak self] in
             self?.refreshClaudeLimitStateIfNeeded(force: true, allowKeychainPrompt: true)
             self?.refreshClaudeTokenUsageIfNeeded(force: true)
+            self?.refreshClaudeAPICostIfNeeded(force: true)
         }
         configureMenu()
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -2175,6 +2192,7 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
         cursorLimitReader.setSuspended(true)
         claudeLimitReader.setSuspended(true)
         claudeTokenUsageReader.setSuspended(true)
+        claudeAPICostReader.setSuspended(true)
         updateCheckTimer?.invalidate()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         releaseSingleInstanceLock()
@@ -2193,6 +2211,7 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
         cursorLimitReader.setSuspended(true)
         claudeLimitReader.setSuspended(true)
         claudeTokenUsageReader.setSuspended(true)
+        claudeAPICostReader.setSuspended(true)
     }
 
     @objc private func systemDidWake(_ notification: Notification) {
@@ -2201,6 +2220,8 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
         cursorLimitReader.setSuspended(false)
         claudeLimitReader.setSuspended(false)
         claudeTokenUsageReader.setSuspended(false)
+        claudeAPICostReader.setSuspended(false)
+        lastClaudeAPICostRefresh = .distantPast
         lastAntigravityLimitRefresh = .distantPast
         lastCursorLimitRefresh = .distantPast
         lastClaudeLimitRefresh = .distantPast
@@ -2298,6 +2319,7 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
         refreshCursorLimitStateIfNeeded()
         refreshClaudeLimitStateIfNeeded()
         refreshClaudeTokenUsageIfNeeded()
+        refreshClaudeAPICostIfNeeded()
         frameIndex = (frameIndex + 1) % frames.count
         updateMenuBarIcon()
         updateMenu()
@@ -2468,6 +2490,28 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
                 self.isRefreshingClaudeLimits = false
                 self.updateMenuBarIcon()
                 self.updateMenu()
+            }
+        }
+    }
+
+    /// Analytics data lags up to 24 hours, so polling every 30 minutes is enough.
+    private func refreshClaudeAPICostIfNeeded(force: Bool = false) {
+        guard !isSystemSleeping, !isRefreshingClaudeAPICost,
+              force || Date().timeIntervalSince(lastClaudeAPICostRefresh) >= 1800 else { return }
+        isRefreshingClaudeAPICost = true
+        lastClaudeAPICostRefresh = Date()
+        let reader = claudeAPICostReader
+        DispatchQueue.global(qos: .utility).async { [reader] in
+            let state = reader.read()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if state.monthUSD == nil, self.currentClaudeAPICostState.monthUSD != nil, state.isConfigured {
+                    self.currentClaudeAPICostState.isStale = true
+                } else {
+                    self.currentClaudeAPICostState = state
+                }
+                self.isRefreshingClaudeAPICost = false
+                self.usageSummaryView.updateClaudeAPICost(self.currentClaudeAPICostState)
             }
         }
     }
@@ -3411,6 +3455,16 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
         view.addSubview(fiveHourField)
         fiveHourLimitField = fiveHourField
 
+        let adminKeyLabel = NSTextField(labelWithString: "Anthropic Admin key")
+        adminKeyLabel.frame = NSRect(x: 24, y: 66, width: 130, height: 20)
+        view.addSubview(adminKeyLabel)
+
+        let adminKeyField = NSSecureTextField(string: ClaudeAPICostReader.readAdminKey(environment: [:]) ?? "")
+        adminKeyField.placeholderString = "sk-ant-admin… (API spend)"
+        adminKeyField.frame = NSRect(x: 150, y: 62, width: 220, height: 26)
+        view.addSubview(adminKeyField)
+        anthropicAdminKeyField = adminKeyField
+
         let saveButton = NSButton(title: "Save", target: self, action: #selector(saveSettingsFromWindow))
         saveButton.bezelStyle = .rounded
         saveButton.frame = NSRect(x: 306, y: 24, width: 80, height: 32)
@@ -3450,6 +3504,15 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
             autoUpdateEnabled: autoUpdateCheckbox?.state == .on
         ).sanitized()
         writeSettings()
+        if let adminKey = anthropicAdminKeyField?.stringValue,
+           adminKey != (ClaudeAPICostReader.readAdminKey(environment: [:]) ?? "") {
+            do {
+                try ClaudeAPICostReader.saveAdminKey(adminKey)
+            } catch {
+                NSSound.beep()
+            }
+            refreshClaudeAPICostIfNeeded(force: true)
+        }
         scheduleTimer()
         refresh()
         settingsWindow?.close()
