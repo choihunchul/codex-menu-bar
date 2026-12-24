@@ -2105,12 +2105,32 @@ final class CodexMenuBarApp: NSObject, NSApplicationDelegate {
             .appendingPathComponent("models_cache.json")
     }
 
+    /// Accessory apps have no main menu, so Cmd+C/V/X/A never reach text fields
+    /// (e.g. the Settings window). A hidden Edit menu restores those shortcuts.
+    private func installEditMenu() {
+        let mainMenu = NSMenu()
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        mainMenu.addItem(editItem)
+        NSApp.mainMenu = mainMenu
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard acquireSingleInstanceLock() else {
             NSApp.terminate(nil)
             return
         }
         NSApp.setActivationPolicy(.accessory)
+        installEditMenu()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         settings = readSettings()
         statusPopover.behavior = .transient
